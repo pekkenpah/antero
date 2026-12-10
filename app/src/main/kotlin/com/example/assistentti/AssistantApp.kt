@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -23,6 +24,7 @@ import com.example.assistentti.ui.AddEventDialog
 import com.example.assistentti.ui.AddNoteDialog
 import com.example.assistentti.ui.CalendarContent
 import com.example.assistentti.ui.NotesContent
+import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -30,6 +32,13 @@ fun AssistantApp(viewModel: AssistantViewModel = viewModel()) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showEventDialog by rememberSaveable { mutableStateOf(false) }
     var showNoteDialog by rememberSaveable { mutableStateOf(false) }
+
+    // Kalenterin valittu päivä (oletuksena tänään). Toimii myös
+    // uuden merkinnän dialogin oletuspäivämääränä.
+    val today = remember { Calendar.getInstance() }
+    var selYear by rememberSaveable { mutableIntStateOf(today.get(Calendar.YEAR)) }
+    var selMonth by rememberSaveable { mutableIntStateOf(today.get(Calendar.MONTH)) }
+    var selDay by rememberSaveable { mutableIntStateOf(today.get(Calendar.DAY_OF_MONTH)) }
 
     val events by viewModel.events.collectAsStateWithLifecycle()
     val notes by viewModel.notes.collectAsStateWithLifecycle()
@@ -65,6 +74,14 @@ fun AssistantApp(viewModel: AssistantViewModel = viewModel()) {
         if (selectedTab == 0) {
             CalendarContent(
                 events = events,
+                selectedYear = selYear,
+                selectedMonth = selMonth,
+                selectedDay = selDay,
+                onDaySelected = { y, m, d ->
+                    selYear = y
+                    selMonth = m
+                    selDay = d
+                },
                 onDelete = viewModel::deleteEvent,
                 modifier = Modifier.padding(innerPadding)
             )
@@ -80,9 +97,12 @@ fun AssistantApp(viewModel: AssistantViewModel = viewModel()) {
 
     if (showEventDialog) {
         AddEventDialog(
+            defaultYear = selYear,
+            defaultMonth = selMonth,
+            defaultDay = selDay,
             onDismiss = { showEventDialog = false },
-            onConfirm = { title, date, time, note, durationMinutes ->
-                viewModel.addEvent(title, date, time, note, durationMinutes)
+            onConfirm = { title, date, time, note, durationMinutes, alarmType ->
+                viewModel.addEvent(title, date, time, note, durationMinutes, alarmType)
                 showEventDialog = false
             }
         )

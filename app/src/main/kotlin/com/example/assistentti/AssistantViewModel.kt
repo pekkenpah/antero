@@ -14,8 +14,14 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     val events: StateFlow<List<Event>> = repo.events
     val notes: StateFlow<List<NoteItem>> = repo.notes
 
-    fun addEvent(title: String, date: String, time: String, note: String, durationMinutes: Int = 0) =
-        repo.addEvent(title, date, time, note, durationMinutes)
+    fun addEvent(
+        title: String,
+        date: String,
+        time: String,
+        note: String,
+        durationMinutes: Int = 0,
+        alarmType: String = "none"
+    ) = repo.addEvent(title, date, time, note, durationMinutes, alarmType)
 
     fun deleteEvent(id: String) = repo.deleteEvent(id)
 

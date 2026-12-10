@@ -67,3 +67,25 @@ Tärkeät tiedostot:
 - BUILD ONNISTUI (8 s), APK: app\build\outputs\apk\debug\app-debug.apk (11,9 Mt).
 - Huomio: FlowRow:n @OptIn-annotaatio on paketissa
   androidx.compose.foundation.layout.ExperimentalLayoutApi (ei androidx.compose.foundation).
+
+## Sessio 2026-12-10 (jatko): valittu paiva + haraytys
+
+BUILD SUCCESSFUL (8 s). APK: app\uild\outputspk\debugpp-debug.apk.
+
+1. Kalenterin valittu paiva siirtyi AssistantApp-tason tilaksi (selYear/selMonth/
+   selDay, rememberSaveable). AddEventDialog saa parametrit defaultYear/Month/Day,
+   joten uuden merkinnan oletuspaiva on kalenterissa valittya paiva (aika = nyt).
+   CalendarContent: selectedYear/Month/Day + onDaySelected-yhdistelija.
+2. Haraytys: Event.alarmType = "none" | "vibrate" | "sound" (tallentuu JSONiin
+   vain jos != "none"). Dialogissa chipit Ei / Varina / Aani; menneeseen aikaan
+   varoitus, halytysta ei aseteta. Kortissa halytysmerki (Varina/Aani).
+3. Halytys toteutus: AlarmManager + AlarmReceiver (varina = aaltoformaatiokuvio;
+   aani = jarjestelman halytysaani ~8 s). PendingIntent FLAG_IMMUTABLE.
+   HUOM: API 37:lla setExactAndAllowWhileIdle/setAndAllowWhileIdle vaativat
+   ID-parametrin (0) - kaksiparametrinen versio poistynyt. Jos
+   canScheduleExactAlarms() false -> setAndAllowWhileIdle-varavariantti.
+4. BootReceiver ajastaa kaikki halytykset uudestaan BOOT_COMPLETED:sta
+   (AlarmManager ei sadeyda kaynnistysten yli).
+5. Manifestiin luvat: VIBRATE, RECEIVE_BOOT_COMPLETED, SCHEDULE_EXACT_ALARM,
+   USE_EXACT_ALARM (sideload-helpotus; Play Store ei salli USE_EXACT_ALARMia).
+6. CLI-buildiin JAVA_HOME: "C:\Program Files\Android\Android Studio\jbr".

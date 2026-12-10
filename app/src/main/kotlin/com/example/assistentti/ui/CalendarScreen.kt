@@ -71,23 +71,22 @@ private fun monthTitle(year: Int, month: Int): String {
 @Composable
 fun CalendarContent(
     events: List<Event>,
+    selectedYear: Int,
+    selectedMonth: Int,
+    selectedDay: Int,
+    onDaySelected: (Int, Int, Int) -> Unit,
     onDelete: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val today = remember { Calendar.getInstance() }
     val todayIso = remember { isoOf(today) }
 
-    // Valittu päivä (oletuksena tänään)
-    var selYear by rememberSaveable { mutableIntStateOf(today.get(Calendar.YEAR)) }
-    var selMonth by rememberSaveable { mutableIntStateOf(today.get(Calendar.MONTH)) }
-    var selDay by rememberSaveable { mutableIntStateOf(today.get(Calendar.DAY_OF_MONTH)) }
-
-    // Näytettävä kuukausi ruudukossa
-    var viewYear by rememberSaveable { mutableIntStateOf(selYear) }
-    var viewMonth by rememberSaveable { mutableIntStateOf(selMonth) }
+    // Näytettävä kuukausi ruudukossa (alkaa valitusta päivästä)
+    var viewYear by rememberSaveable { mutableIntStateOf(selectedYear) }
+    var viewMonth by rememberSaveable { mutableIntStateOf(selectedMonth) }
 
     val eventsByDate = remember(events) { events.groupBy { it.date } }
-    val selectedIso = String.format("%04d-%02d-%02d", selYear, selMonth + 1, selDay)
+    val selectedIso = String.format("%04d-%02d-%02d", selectedYear, selectedMonth + 1, selectedDay)
     val selectedEvents = eventsByDate[selectedIso].orEmpty()
 
     fun shiftMonth(delta: Int) {
@@ -99,11 +98,13 @@ fun CalendarContent(
     }
 
     fun goToday() {
-        selYear = today.get(Calendar.YEAR)
-        selMonth = today.get(Calendar.MONTH)
-        selDay = today.get(Calendar.DAY_OF_MONTH)
-        viewYear = selYear
-        viewMonth = selMonth
+        viewYear = today.get(Calendar.YEAR)
+        viewMonth = today.get(Calendar.MONTH)
+        onDaySelected(
+            today.get(Calendar.YEAR),
+            today.get(Calendar.MONTH),
+            today.get(Calendar.DAY_OF_MONTH)
+        )
     }
 
     LazyColumn(
@@ -169,11 +170,7 @@ fun CalendarContent(
                                 isSelected = iso == selectedIso,
                                 isToday = iso == todayIso,
                                 hasEvents = eventsByDate.containsKey(iso),
-                                onClick = {
-                                    selYear = viewYear
-                                    selMonth = viewMonth
-                                    selDay = day
-                                },
+                                onClick = { onDaySelected(viewYear, viewMonth, day) },
                                 modifier = Modifier.weight(1f)
                             )
                         } else {
@@ -297,6 +294,15 @@ fun EventCard(event: Event, onDelete: () -> Unit) {
                     Spacer(Modifier.height(4.dp))
                     Text(event.note, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (event.alarmType != "none") {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (event.alarmType == "vibrate") "\uD83D\uDD73 Hälytys: värinä"
+                               else "\uD83D\uDD0A Hälytys: ääni",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
             }
             TextButton(onClick = onDelete) {
                 Text("\uD83D\uDDD1", fontSize = 18.sp)
@@ -316,20 +322,33 @@ private fun timeLine(event: Event): String {
     }
 }
 
+/** True, jos valittu päivä + aika on jo menneisyydessä. */
+private fun isTimePast(year: Int, month: Int, day: Int, hour: Int, minute: Int): Boolean {
+    val target = Calendar.getInstance().apply {
+        set(year, month, day, hour, minute, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    return target.timeInMillis <= System.currentTimeMillis()
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AddEventDialog(
+    defaultYear: Int,
+    defaultMonth: Int,
+    defaultDay: Int,
     onDismiss: () -> Unit,
-    onConfirm: (String, String, String, String, Int) -> Unit
+    onConfirm: (String, String, String, String, Int, String) -> Unit
 ) {
     val context = LocalContext.current
     var title by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
 
+    // Oletukset: päivä kalenterin valitusta päivästä, aika nykyaikasta
     val now = remember { Calendar.getInstance() }
-    var year by remember { mutableIntStateOf(now.get(Calendar.YEAR)) }
-    var month by remember { mutableIntStateOf(now.get(Calendar.MONTH)) }
-    var day by remember { mutableIntStateOf(now.get(Calendar.DAY_OF_MONTH)) }
+    var year by remember { mutableIntStateOf(defaultYear) }
+    var month by remember { mutableIntStateOf(defaultMonth) }
+    var day by remember { mutableIntStateOf(defaultDay) }
     var hour by remember { mutableIntStateOf(now.get(Calendar.HOUR_OF_DAY)) }
     var minute by remember { mutableIntStateOf(now.get(Calendar.MINUTE)) }
 
@@ -337,6 +356,9 @@ fun AddEventDialog(
     var durationMinutes by remember { mutableIntStateOf(0) }
     var customDuration by remember { mutableStateOf(false) }
     var customMinutes by remember { mutableStateOf("") }
+
+    // Hälytys: "none" = ei hälytystä, "vibrate" = värinä, "sound" = ääni
+    var alarmType by remember { mutableStateOf("none") }
 
     val dateLabel = AssistantRepository.formatDateFi(
         String.format("%04d-%02d-%02d", year, month + 1, day)
@@ -412,6 +434,31 @@ fun AddEventDialog(
                     )
                 }
                 Spacer(Modifier.height(12.dp))
+                Text(
+                    "Hälytys (tärkeä muistutus)",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("Ei" to "none", "Värinä" to "vibrate", "Ääni" to "sound")
+                        .forEach { (label, type) ->
+                            FilterChip(
+                                selected = alarmType == type,
+                                onClick = { alarmType = type },
+                                label = { Text(label) }
+                            )
+                        }
+                }
+                if (alarmType != "none" && isTimePast(year, month, day, hour, minute)) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Aika on menneisyydessä — hälytystä ei aseteta.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it },
@@ -427,7 +474,7 @@ fun AddEventDialog(
                     val dateIso = String.format("%04d-%02d-%02d", year, month + 1, day)
                     val timeIso = String.format("%02d:%02d", hour, minute)
                     val mins = if (customDuration) (customMinutes.toIntOrNull() ?: 0) else durationMinutes
-                    onConfirm(title, dateIso, timeIso, note, mins)
+                    onConfirm(title, dateIso, timeIso, note, mins, alarmType)
                 },
                 enabled = title.isNotBlank()
             ) { Text("Tallenna") }
