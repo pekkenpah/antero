@@ -75,7 +75,8 @@ fun CalendarContent(
     selectedMonth: Int,
     selectedDay: Int,
     onDaySelected: (Int, Int, Int) -> Unit,
-    onDelete: (String) -> Unit,
+    onEdit: (Event) -> Unit,
+    onDelete: (Event) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val today = remember { Calendar.getInstance() }
@@ -212,7 +213,7 @@ fun CalendarContent(
             }
         } else {
             items(selectedEvents, key = { it.id }) { event ->
-                EventCard(event = event, onDelete = { onDelete(event.id) })
+                EventCard(event = event, onEdit = { onEdit(event) }, onDelete = { onDelete(event) })
                 Spacer(Modifier.height(8.dp))
             }
         }
@@ -271,7 +272,7 @@ private fun DayCell(
 }
 
 @Composable
-fun EventCard(event: Event, onDelete: () -> Unit) {
+fun EventCard(event: Event, onEdit: () -> Unit, onDelete: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         colors = CardDefaults.cardColors(
@@ -303,6 +304,9 @@ fun EventCard(event: Event, onDelete: () -> Unit) {
                         color = MaterialTheme.colorScheme.error
                     )
                 }
+            }
+            TextButton(onClick = onEdit) {
+                Text("\u270F\uFE0F", fontSize = 18.sp)
             }
             TextButton(onClick = onDelete) {
                 Text("\uD83D\uDDD1", fontSize = 18.sp)
@@ -337,28 +341,34 @@ fun AddEventDialog(
     defaultYear: Int,
     defaultMonth: Int,
     defaultDay: Int,
+    existing: Event? = null,
     onDismiss: () -> Unit,
     onConfirm: (String, String, String, String, Int, String) -> Unit
 ) {
     val context = LocalContext.current
-    var title by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
+    var title by remember { mutableStateOf(existing?.title ?: "") }
+    var note by remember { mutableStateOf(existing?.note ?: "") }
 
-    // Oletukset: päivä kalenterin valitusta päivästä, aika nykyaikasta
+    // Oletukset (tai muokattavan merkinnän arvot): päivä kalenterin valitusta
+    // päivästä, aika nykyaikasta
     val now = remember { Calendar.getInstance() }
-    var year by remember { mutableIntStateOf(defaultYear) }
-    var month by remember { mutableIntStateOf(defaultMonth) }
-    var day by remember { mutableIntStateOf(defaultDay) }
-    var hour by remember { mutableIntStateOf(now.get(Calendar.HOUR_OF_DAY)) }
-    var minute by remember { mutableIntStateOf(now.get(Calendar.MINUTE)) }
+    val initDate = existing?.date?.split("-")
+    val initTime = existing?.time?.split(":")
+    val presetDurations = listOf(15, 30, 60, 120, 180)
+    val initDuration = existing?.durationMinutes ?: 0
+    var year by remember { mutableIntStateOf(initDate?.getOrNull(0)?.toIntOrNull() ?: defaultYear) }
+    var month by remember { mutableIntStateOf((initDate?.getOrNull(1)?.toIntOrNull() ?: (defaultMonth + 1)) - 1) }
+    var day by remember { mutableIntStateOf(initDate?.getOrNull(2)?.toIntOrNull() ?: defaultDay) }
+    var hour by remember { mutableIntStateOf(initTime?.getOrNull(0)?.toIntOrNull() ?: now.get(Calendar.HOUR_OF_DAY)) }
+    var minute by remember { mutableIntStateOf(initTime?.getOrNull(1)?.toIntOrNull() ?: now.get(Calendar.MINUTE)) }
 
-    // Kesto: 0 = ei kesto; "Muu" = vapaasti minuutteina
-    var durationMinutes by remember { mutableIntStateOf(0) }
-    var customDuration by remember { mutableStateOf(false) }
-    var customMinutes by remember { mutableStateOf("") }
+    // Kesto: 0 = ei kesto; presetin ulkopuolinen kesto näytetään "Muu"-kohtana
+    var customDuration by remember { mutableStateOf(initDuration != 0 && initDuration !in presetDurations) }
+    var durationMinutes by remember { mutableIntStateOf(if (customDuration) 0 else initDuration) }
+    var customMinutes by remember { mutableStateOf(if (customDuration) initDuration.toString() else "") }
 
     // Hälytys: "none" = ei hälytystä, "vibrate" = värinä, "sound" = ääni
-    var alarmType by remember { mutableStateOf("none") }
+    var alarmType by remember { mutableStateOf(existing?.alarmType ?: "none") }
 
     val dateLabel = AssistantRepository.formatDateFi(
         String.format("%04d-%02d-%02d", year, month + 1, day)
@@ -367,7 +377,7 @@ fun AddEventDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Uusi merkintä") },
+        title = { Text(if (existing == null) "Uusi merkintä" else "Muokkaa merkintää") },
         text = {
             Column {
                 OutlinedTextField(

@@ -27,8 +27,8 @@ class AssistantRepository(appContext: Context) {
     private val _events = MutableStateFlow<List<Event>>(emptyList())
     val events: StateFlow<List<Event>> = _events
 
-    private val _notes = MutableStateFlow<List<NoteItem>>(emptyList())
-    val notes: StateFlow<List<NoteItem>> = _notes
+    private val _notes = MutableStateFlow<List<Note>>(emptyList())
+    val notes: StateFlow<List<Note>> = _notes
 
     init {
         load()
@@ -52,13 +52,53 @@ class AssistantRepository(appContext: Context) {
                 )
             }.sortedWith(compareBy({ it.date }, { it.time }))
             val noteArr = root.optJSONArray("notes") ?: JSONArray()
-            _notes.value = (0 until noteArr.length()).map { i ->
+            val parsedNotes = mutableListOf<Note>()
+            val legacyItems = mutableListOf<NoteItem>()
+            for (i in 0 until noteArr.length()) {
                 val o = noteArr.getJSONObject(i)
-                NoteItem(
-                    id = o.optString("id", UUID.randomUUID().toString()),
-                    text = o.getString("text"),
-                    done = o.optBoolean("done")
+                val kind = o.optString("kind", "")
+                if (kind.isEmpty()) {
+                    // Vanha litteä muoto: yksittäinen listamerkinta.
+                    legacyItems.add(
+                        NoteItem(
+                            id = o.optString("id", UUID.randomUUID().toString()),
+                            text = o.optString("text"),
+                            done = o.optBoolean("done")
+                        )
+                    )
+                } else {
+                    val itemsArr = o.optJSONArray("items") ?: JSONArray()
+                    val items = (0 until itemsArr.length()).map { j ->
+                        val it = itemsArr.getJSONObject(j)
+                        NoteItem(
+                            id = it.optString("id", UUID.randomUUID().toString()),
+                            text = it.optString("text"),
+                            done = it.optBoolean("done")
+                        )
+                    }
+                    parsedNotes.add(
+                        Note(
+                            id = o.optString("id", UUID.randomUUID().toString()),
+                            title = o.optString("title"),
+                            kind = kind,
+                            content = o.optString("content"),
+                            items = items,
+                            createdAt = o.optLong("createdAt", 0)
+                        )
+                    )
+                }
+            }
+            _notes.value = when {
+                parsedNotes.isNotEmpty() -> parsedNotes
+                legacyItems.isNotEmpty() -> listOf(
+                    Note(
+                        id = UUID.randomUUID().toString(),
+                        title = "Kauppalista",
+                        kind = Note.KIND_LIST,
+                        items = legacyItems
+                    )
                 )
+                else -> emptyList()
             }
         }
     }
@@ -82,11 +122,24 @@ class AssistantRepository(appContext: Context) {
             }
             val noteArr = JSONArray()
             _notes.value.forEach { n ->
+                val itemsArr = JSONArray()
+                n.items.forEach { item ->
+                    itemsArr.put(
+                        JSONObject().apply {
+                            put("id", item.id)
+                            put("text", item.text)
+                            put("done", item.done)
+                        }
+                    )
+                }
                 noteArr.put(
                     JSONObject().apply {
                         put("id", n.id)
-                        put("text", n.text)
-                        put("done", n.done)
+                        put("title", n.title)
+                        put("kind", n.kind)
+                        put("content", n.content)
+                        put("items", itemsArr)
+                        if (n.createdAt > 0) put("createdAt", n.createdAt)
                     }
                 )
             }
@@ -118,6 +171,32 @@ class AssistantRepository(appContext: Context) {
         _events.value = (_events.value + newEvent).sortedWith(compareBy({ it.date }, { it.time }))
         save()
         scheduleAlarm(newEvent)
+    }
+
+    /** Päivittää olemassa olevan merkinnän ja ajastaa hälytyksen uudelleen. */
+    fun updateEvent(
+        id: String,
+        title: String,
+        date: String,
+        time: String,
+        note: String,
+        durationMinutes: Int,
+        alarmType: String
+    ) {
+        cancelAlarm(id)
+        val updated = Event(
+            id = id,
+            title = title.trim(),
+            date = date,
+            time = time,
+            note = note.trim(),
+            durationMinutes = durationMinutes,
+            alarmType = alarmType
+        )
+        _events.value = (_events.value.map { if (it.id == id) updated else it })
+            .sortedWith(compareBy({ it.date }, { it.time }))
+        save()
+        scheduleAlarm(updated)
     }
 
     fun deleteEvent(id: String) {
@@ -217,14 +296,66 @@ class AssistantRepository(appContext: Context) {
 
     // ---- Muistiinpanot ----
 
-    fun addNote(text: String) {
-        if (text.isBlank()) return
-        _notes.value = _notes.value + NoteItem(UUID.randomUUID().toString(), text.trim())
+    /** Luo uuden muistiinpanon: lista (itemit) tai vapaamuotoinen teksti. */
+    fun addNote(title: String, kind: String) {
+        val t = title.trim().ifEmpty {
+            if (kind == Note.KIND_TEXT) "Muistiinpano" else "Kauppalista"
+        }
+        _notes.value = _notes.value + Note(
+            id = UUID.randomUUID().toString(),
+            title = t,
+            kind = kind,
+            createdAt = System.currentTimeMillis()
+        )
         save()
     }
 
-    fun toggleNote(id: String) {
-        _notes.value = _notes.value.map { if (it.id == id) it.copy(done = !it.done) else it }
+    fun renameNote(id: String, title: String) {
+        _notes.value = _notes.value.map { if (it.id == id) it.copy(title = title.trim()) else it }
+        save()
+    }
+
+    /** Paivittaa tekstimuistiinpanon sisallon. */
+    fun updateNoteText(id: String, text: String) {
+        _notes.value = _notes.value.map { if (it.id == id) it.copy(content = text.trim()) else it }
+        save()
+    }
+
+    fun addItem(noteId: String, text: String) {
+        if (text.isBlank()) return
+        _notes.value = _notes.value.map { n ->
+            if (n.id == noteId) n.copy(items = n.items + NoteItem(UUID.randomUUID().toString(), text.trim()))
+            else n
+        }
+        save()
+    }
+
+    fun updateItem(noteId: String, itemId: String, text: String) {
+        if (text.isBlank()) return
+        _notes.value = _notes.value.map { n ->
+            if (n.id == noteId) n.copy(
+                items = n.items.map { if (it.id == itemId) it.copy(text = text.trim()) else it }
+            )
+            else n
+        }
+        save()
+    }
+
+    fun toggleItem(noteId: String, itemId: String) {
+        _notes.value = _notes.value.map { n ->
+            if (n.id == noteId) n.copy(
+                items = n.items.map { if (it.id == itemId) it.copy(done = !it.done) else it }
+            )
+            else n
+        }
+        save()
+    }
+
+    fun deleteItem(noteId: String, itemId: String) {
+        _notes.value = _notes.value.map { n ->
+            if (n.id == noteId) n.copy(items = n.items.filterNot { it.id == itemId })
+            else n
+        }
         save()
     }
 
@@ -244,6 +375,12 @@ class AssistantRepository(appContext: Context) {
                 val sdf = java.text.SimpleDateFormat("EEEE d.M.yyyy", java.util.Locale.forLanguageTag("fi-FI"))
                 sdf.format(cal.time).replaceFirstChar { it.uppercase() }
             }.getOrDefault(dateIso)
+        }
+
+        /** Muotoilee aikaleiman suomeksi: "11.12.2026 klo 14:30". */
+        fun formatDateTimeFi(millis: Long): String {
+            val sdf = java.text.SimpleDateFormat("d.M.yyyy 'klo' HH:mm", java.util.Locale.forLanguageTag("fi-FI"))
+            return sdf.format(java.util.Date(millis))
         }
 
         /** Muotoilee keston suomeksi: 90 -> "1 t 30 min", 45 -> "45 min". */

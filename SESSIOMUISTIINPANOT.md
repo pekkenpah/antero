@@ -167,3 +167,84 @@ Löytyneet viat:
 
 Build OK (JAVA_HOME = C:\Program Files\Android\Android Studio\jbr, adb asenna -r).
 Huom: build shellissa pitaa exportata JAVA_HOME.
+
+## Merkintien muokkaus lisatty - 2026-12-10
+User: hallitykset toimivat nyt (nayton ollessa kiinni) -> setAlarmClock + FGS +
+lopetus-receiver ratkaisivat ongelman. Seuraavaksi pyydetty: muokata olemassa
+olvia kalenterimerkintoja.
+
+Toteutus:
+- AssistantRepository.updateEvent(id, ...): paivittaa kentat, jarjesta,
+  cancelAlarm(id) + scheduleAlarm(updated) (uusi hallitys ajastetaan puhtaalta).
+- AssistantViewModel: updateEvent-lasitulkku.
+- CalendarScreen:
+  - EventCard saa muokkausnapin (lyijikuna-ikoni U+270F) poiston viereen.
+  - CalendarContent-parametri onEdit: (Event) -> Unit.
+  - AddEventDialog existing: Event? -parametri: tayttaa otsikon, laisan tiedot,
+    paivan/ajan, keston (presetin ulkopuolinen kesto -> "Muu"-chip + oma kentta)
+    ja hallitystyypin. Otsikko "Muokkaa merkintaa" vs "Uusi merkintä".
+- AssistantApp: editingEvent-tila; EventCardin muokkaus avaa dialogin;
+  onConfirm -> updateEvent tai addEvent riippuen editingEventista.
+
+Build OK, APK 23:31; dex-tarkistus: AlarmControlReceiver + "Muokkaa merkint" +
+updateEvent naytyvat. Huom: gradle saattaa sanoa UP-TO-DATE - vertaile APK:n
+sisalto jos epailitat.
+
+## Poiston vahvistusdialogi - 2026-12-10
+User: lisaa "oletko varma?" poiston nayytteelle, etta muistutusta ei poisteta vahingossa.
+Toteutus (AssistantApp):
+- pendingDeleteEvent / pendingDeleteNoteId -tilat; poistonapp asettaa ne sijaan
+  etta poistaisi heti.
+- AlertDialog "Poista merkint?" (otsikko, pvm+klo, "Toimintoa ei voi peruua")
+  ja "Poista muistiinpano?" -> Poista / Peruuta.
+- CalendarContent.onede-signatuuri muutettu (Event) -> Unit, jotta dialogi
+  nayttaa merkinnan tiedot.
+Build OK 23:58, dex-tarkistys OK.
+
+## Muistiinpanoiden muokkaus - 2026-12-11
+User: muistiinpanot-osiossa uuden luominen + helppo muokkaus (kauppalistan
+itemien lisays/poisto), vain poisto kysyy vahvistusta.
+Toteutus:
+- Repository.updateNote(id, text) + ViewModel-pass-through.
+- NotesScreen: NoteRowssa muokkausnappi (lyijikona) ja teksti klikattava
+  -> EditNoteDialog (esitaytetty teksti, Tallenna/Peruuta).
+- Poisto: edellinen vahvistusdialogi (pendingDeleteNoteId) pysyy.
+- AssistantApp: editingNote-tila + EditNoteDialog-wiring.
+Build OK 00:12, dex-tarkistus OK.
+
+## Muistiinpano-objektit (lista vs. teksti) - 2026-12-11
+User: muistiinpanot olivat litteita kauppalista-itemeita; halutaan
+muistiinpano-objekteja, joilla joko itemilista TAI vapaamuotoinen teksti.
+Toteutus:
+- Models.kt: uusi Note(id, title, kind=list/text, content, items).
+- Repository: notes StateFlow<List<Note>>; addNote(title, kind),
+  renameNote, updateNoteText, addItem/updateItem/toggleItem/deleteItem
+  (noteId+itemId), deleteNote. Loadissa migraatio: vanhat litteat
+  NoteItemit -> yksi "Kauppalista" -listamuistiinpano.
+- NotesScreen: NoteCardit (laajennettavat), listan itemirivit
+  (ruksi/muokkaa/poista + "Lisaa itemi"), tekstin muistiinpano
+  (napauta teksta -> muokkaus). NewNoteDialog (FilterChip Lista/Teksti),
+  yleinen SimpleTextDialog.
+- AssistantApp: wiring + poistovahvistus mainitsee nimen; vain
+  koko muistiinpanon poisto kysyy, itemien poisto ei.
+Build OK 00:39, dex-tarkistus OK.
+
+## Kohde-sana + aikaleima - 2026-12-11
+User: "itemi"-sana pois -> suomenkielinen vaihtoehto; muistiinpanojen
+otsikoihin automaattinen aikaleima.
+Toteutus:
+- sanat: "Lisaa kohde", "Muokkaa kohdetta", label "Kohde, esim. maito..."
+  (NotesScreen + AssistantApp). Koodikommentit saivat "itemi"-sanat talteen.
+- Note.createdAt: Long (epoch millis), setataan addNote:ssa; save/load
+  kirjaavat "createdAt"-kentan.
+- AssistantRepository.formatDateTimeFi(millis) -> "11.12.2026 klo 14:30".
+- NoteCardin toinen rivi = aikaleima + " . " + tilannekatsaus
+  (lista: x/y valmista, teksti: ensimmainen rivi), maxLines=1 ellipsis.
+Build OK 00:49, dex-tarkistus OK (uudet tekstit, vanha poissa).
+
+## Nimi Antero - 2026-12-11
+User: sovelluksen nimi "Antero" "Assistenttin" sijaan.
+Toteutus: res/values/strings.xml app_name -> "Antero" (manifestin
+android:label viittaa siihen). Pakkausnimi com.example.assistentti
+ja tarunimet (Theme.Assistentti, AssistenttiTheme) jivat sisaisiksi.
+Build OK 00:55; resources.arsc sisaltaa "Antero".
