@@ -1,6 +1,7 @@
 package com.example.assistentti.data
 
 import android.app.AlarmManager
+import com.example.assistentti.AlarmActivity
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -134,10 +135,15 @@ class AssistantRepository(appContext: Context) {
         if (triggerAt <= System.currentTimeMillis()) return
         runCatching {
             val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            val pi = alarmPendingIntent(event.id, event.alarmType)
+            val pi = alarmPendingIntent(event)
             if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
-                // API 37 alkaen ID-parametri on pakollinen; 0 = ei tarkoitusta perua ID:llä.
-                am.setExactAndAllowWhileIdle(0, triggerAt, pi)
+                // Järjestelmätason herätyskello: luotettavin tapa OxygenOS:lla.
+                // Sovellusta ei pysäyteta taustalla edes näytön ollessa suljettuna,
+                // ja statusbariin tulee herätyskello-ikoni.
+                am.setAlarmClock(
+                    AlarmManager.AlarmClockInfo(triggerAt, alarmShowIntent(event)),
+                    pi
+                )
             } else {
                 // Tarkkoja hälytyksiä ei sallita -> epä tarkka hälytys, joka toimii myös virransäästössä.
                 am.setAndAllowWhileIdle(0, triggerAt, pi)
@@ -165,15 +171,34 @@ class AssistantRepository(appContext: Context) {
         }
     }
 
-    private fun alarmPendingIntent(eventId: String, alarmType: String): PendingIntent {
+    private fun alarmPendingIntent(event: Event): PendingIntent {
         val intent = Intent(context, AlarmReceiver::class.java).apply {
             action = AlarmReceiver.ACTION_ALARM_FIRED
-            putExtra(AlarmReceiver.EXTRA_EVENT_ID, eventId)
-            putExtra(AlarmReceiver.EXTRA_ALARM_TYPE, alarmType)
+            putExtra(AlarmReceiver.EXTRA_EVENT_ID, event.id)
+            putExtra(AlarmReceiver.EXTRA_ALARM_TYPE, event.alarmType)
+            putExtra(AlarmReceiver.EXTRA_TITLE, event.title)
+            putExtra(AlarmReceiver.EXTRA_DATE, event.date)
+            putExtra(AlarmReceiver.EXTRA_TIME, event.time)
         }
         return PendingIntent.getBroadcast(
             context,
-            eventId.hashCode(),
+            event.id.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    /** Statusbarin herätyskelloikon napautus avaa hälytysnäkymän. */
+    private fun alarmShowIntent(event: Event): PendingIntent {
+        val dateTime = listOfNotNull(event.date, event.time).joinToString(" ")
+        val intent = Intent(context, AlarmActivity::class.java).apply {
+            putExtra(AlarmReceiver.EXTRA_ALARM_TYPE, event.alarmType)
+            putExtra(AlarmReceiver.EXTRA_TITLE, event.title)
+            putExtra(AlarmReceiver.EXTRA_DATE_TIME, dateTime)
+        }
+        return PendingIntent.getActivity(
+            context,
+            event.id.hashCode() + 7,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

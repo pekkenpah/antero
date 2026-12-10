@@ -89,3 +89,81 @@ BUILD SUCCESSFUL (8 s). APK: app\uild\outputspk\debugpp-debug.apk.
 5. Manifestiin luvat: VIBRATE, RECEIVE_BOOT_COMPLETED, SCHEDULE_EXACT_ALARM,
    USE_EXACT_ALARM (sideload-helpotus; Play Store ei salli USE_EXACT_ALARMia).
 6. CLI-buildiin JAVA_HOME: "C:\Program Files\Android\Android Studio\jbr".
+
+## Hälytyskorjaus (äänitilan riippumattomuus) - 2026-12-10
+User: ääni soi vain äänellisessä tilassa; värinä ei toiminut lainkaan.
+Syyt ja korjaukset (AlarmReceiver.kt):
+1. Ääni: Ringtonelle asetetaan eksplisiittiset audioAttributes =
+   USAGE_ALARM + CONTENT_TYPE_SONIFICATION (aiemmin oletusattribuutit,
+   jotka noudattivat soittoäänen ääniprofiilia -> vaimenivat hiljaisessa
+   tilassa). Lisäksi äänifocus: AudioFocusRequest(GAIN_TRANSIENT) +
+   USAGE_ALARM-attribuutit, focus vapautetaan kun ääni pysäytetään (8 s).
+2. Värinä: USAGE_ALARM-attribuutit vibrate(kutsuun) -> järjestelmä
+   kohtelee hälytyksenä, sallitaan hiljaisessa/DND-tilassa. One-shot
+   900 ms x3 Handler-postDelayed-toistolla (alkuperäinen custom waveform
+   -1-repeat vaihdettu, koska ei toiminut luotettavasti). Käytetään
+   applicationContextia ja null-turvallisia castteja.
+3. API 37: android.media.AudioFocusRequest on nyt TOP-LEVEL-luokka
+   (ei AudioManager.AudioFocusRequest-sisäluokka) -> import muuttui.
+Huom: Gradle-daemon kaatui kerran (JVM crash, muistipula) -- ./gradlew --stop
+ja uudelleenyritys auttoi.
+Build OK, APK app\build\outputs\apk\debug\app-debug.apk.
+
+## Full-screen -hälytys (OnePlus Nord 2 / OxygenOS) - 2026-12-10
+User: ei ääni eikä värinä toiminut värinä-/äänetön-tilassa (USAGE_ALARM-attribuutit
+eivät riittäneet OnePlusilla).
+Ratkaisu: AlarmManagerin hälytys -> AlarmReceiver postaa full-screen -ilmoituksen
+(IMPORTANCE_MAX, channel "alarms", setBypassDnd, fullScreenIntent -> AlarmActivity).
+Full-screen intent herättää näytön ja ohittaa hiljaisen tilan even OEM:illä.
+AlarmActivity (Compose): MediaPlayer USAGE_ALARM loop + audio focus GAIN;
+värinä 700ms one-shot joka sekunti; setShowWhenLocked/setTurnScreenOn; wake lock;
+"Lopeta hälytys" -nappi. Fallback (post_NOTIFICATIONS ei myönnetty): suora
+Ringtone/vibrä toisto receiverista.
+MainActivity kysyy POST_NOTIFICATIONS-lupaa (API 33+, requestPermissions 4711).
+Manifest: +POST_NOTIFICATIONS, +WAKE_LOCK, AlarmActivity exported=false
+excludeFromRecents. Repository: pending intentiin title/date/time-extrat.
+Kotlin-virheet korjattu: AudioFocusRequest top-level (API 37); if-else ?: return
+tulkkiintyi väärin -> pura vm ?: return.
+Build OK.
+
+## Hälytys korvattu foreground service -ravilla (OnePlus/OxygenOS) - 2026-12-10
+User: full-screen -notifikaatio ei launchauttnut automaattisesti OnePlus Nord 2:lla
+(OxygenOS esti taustalta launchautumisen); notifikaatio värähti kerran ja
+hälytys alkoi vasta kun notifikaatiota painettiin. Ei hälytystä kun näyttö
+suljettu/lukossa.
+Ratkaisu: AlarmService = foreground service (type mediaPlayback):
+- AlarmReceiver -> startForegroundService(AlarmService) (exact-alarm antaa
+  temp whitelistin taustaksiajoon). Fallback: suora ääni/värinä jos
+  SecurityException.
+- Service: ääni = MediaPlayer USAGE_ALARM loop (soi kunnes Lopeta) +
+  värinä 700ms/1s; FGS-notification (IMPORTANCE_LOW, ongoing) jossa
+  "Lopeta"-toiminto (broadcast ACTION_STOP) + avaava contentIntent.
+- AlarmActivity: pelkkä UI + Lopeta-nappi, joka broadcastoi ACTION_STOP;
+  soittaa itse vain jos AlarmService.isActive == false (fallback-tapaus).
+- START_REDELIVER_INTENT; wake lock 15 min; ääni focus GAIN.
+- Manifestiin: FOREGROUND_SERVICE, FOREGROUND_SERVICE_MEDIA_PLAYBACK,
+  MODIFY_AUDIO_SETTINGS + <service foregroundServiceType=mediaPlayback>.
+- Poistettu full-screen -notifikaatiopolut (ei enää double-värinää).
+Build OK. APK app/build/outputs/apk/debug/app-debug.apk.
+
+## Hälytys 2. korjaus: lopetus + näytön ollessa kiinni - 2026-12-10
+User: alarm ei huomaamassa kun naytto pois paalta; "Lopeta"-notifikaatio ei toiminut,
+puhelin piti kaynnistaa uudelleen. ONEPLUS Nord 2, OxygenOS, targetSdk 37.
+
+Löytyneet viat:
+1. "Lopeta" ei toiminut: PendingIntent.getBroadcast osoitti Service-luokalle, mutta
+   servicesit eivat ota broadcasteja -> nappi teki mitan. Uusi AlarmControlReceiver
+   (exported=false) -> context.stopService. Seka notifikaation lopeta-nappietta
+   AlarmActivityn stopAlarmAndFinish lahtaa nakaymaan sen.
+2. Naytto kiinni = ei huimea: setExactAndAllowWhileIdle on tavallinen alarmi, jonka
+   OxygenOS freezeaa deep sleepissa. Vaihdettu setAlarmClock (jarjestelmatason
+   heratyskello, alarmi-ikoni statusbariin, paastoo app freeze):
+   AssistantRepository.scheduleAlarm + alarmShowIntent(event) -> AlarmActivity.
+3. AlarmService FGS-notifikaatio: kanava IMPORTANCE_HIGH + setSound(null,null) +
+   enableVibration(false), notificationiin setFullScreenIntent(openPi, true) ->
+   avaa lukitusnayton AlarActivityn.
+4. MainActivity: requestIgnoreBatteryOptimizations() (REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+   -> OxygenOS ei tapa taustapalvelua.
+
+Build OK (JAVA_HOME = C:\Program Files\Android\Android Studio\jbr, adb asenna -r).
+Huom: build shellissa pitaa exportata JAVA_HOME.
