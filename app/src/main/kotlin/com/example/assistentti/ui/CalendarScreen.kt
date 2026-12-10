@@ -1,0 +1,439 @@
+package com.example.assistentti.ui
+
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.assistentti.data.AssistantRepository
+import com.example.assistentti.data.Event
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+
+private fun isoOf(cal: Calendar): String =
+    String.format("%04d-%02d-%02d", cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH))
+
+/** Kuukauden nimi suomeksi, esim. "Joulukuu 2026". */
+private fun monthTitle(year: Int, month: Int): String {
+    return runCatching {
+        val cal = Calendar.getInstance()
+        cal.set(year, month, 1)
+        val sdf = SimpleDateFormat("MMMM yyyy", Locale.forLanguageTag("fi-FI"))
+        sdf.format(cal.time).replaceFirstChar { it.uppercase() }
+    }.getOrDefault("$year-${month + 1}")
+}
+
+@Composable
+fun CalendarContent(
+    events: List<Event>,
+    onDelete: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val today = remember { Calendar.getInstance() }
+    val todayIso = remember { isoOf(today) }
+
+    // Valittu päivä (oletuksena tänään)
+    var selYear by rememberSaveable { mutableIntStateOf(today.get(Calendar.YEAR)) }
+    var selMonth by rememberSaveable { mutableIntStateOf(today.get(Calendar.MONTH)) }
+    var selDay by rememberSaveable { mutableIntStateOf(today.get(Calendar.DAY_OF_MONTH)) }
+
+    // Näytettävä kuukausi ruudukossa
+    var viewYear by rememberSaveable { mutableIntStateOf(selYear) }
+    var viewMonth by rememberSaveable { mutableIntStateOf(selMonth) }
+
+    val eventsByDate = remember(events) { events.groupBy { it.date } }
+    val selectedIso = String.format("%04d-%02d-%02d", selYear, selMonth + 1, selDay)
+    val selectedEvents = eventsByDate[selectedIso].orEmpty()
+
+    fun shiftMonth(delta: Int) {
+        val c = Calendar.getInstance()
+        c.set(viewYear, viewMonth, 1)
+        c.add(Calendar.MONTH, delta)
+        viewYear = c.get(Calendar.YEAR)
+        viewMonth = c.get(Calendar.MONTH)
+    }
+
+    fun goToday() {
+        selYear = today.get(Calendar.YEAR)
+        selMonth = today.get(Calendar.MONTH)
+        selDay = today.get(Calendar.DAY_OF_MONTH)
+        viewYear = selYear
+        viewMonth = selMonth
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 8.dp, top = 4.dp, end = 8.dp, bottom = 96.dp)
+    ) {
+        // Kuukauden otsikko + navigointi
+        item(key = "month_header") {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { shiftMonth(-1) }) {
+                    Text("\u2039", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                }
+                Text(
+                    text = monthTitle(viewYear, viewMonth),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { goToday() }) { Text("Tänään", fontSize = 13.sp) }
+                TextButton(onClick = { shiftMonth(1) }) {
+                    Text("\u203A", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // Viikonpäiväotsikot (maanantai first)
+        item(key = "weekday_header") {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp)
+            ) {
+                listOf("Ma", "Ti", "Ke", "To", "Pe", "La", "Su").forEach { name ->
+                    Text(
+                        name,
+                        modifier = Modifier.weight(1f),
+                        textAlign = TextAlign.Center,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // Päiväruudukko
+        item(key = "day_grid") {
+            val first = Calendar.getInstance().apply { set(viewYear, viewMonth, 1) }
+            val dow = first.get(Calendar.DAY_OF_WEEK)   // 1 = su, 2 = ma, ... 7 = la
+            val leading = (dow + 5) % 7                  // indeksi maanantai-first-ruudukossa
+            val daysInMonth = first.getActualMaximum(Calendar.DAY_OF_MONTH)
+            val rows = (leading + daysInMonth + 6) / 7
+
+            for (row in 0 until rows) {
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    repeat(7) { col ->
+                        val day = row * 7 + col - leading + 1
+                        if (day in 1..daysInMonth) {
+                            val iso = String.format("%04d-%02d-%02d", viewYear, viewMonth + 1, day)
+                            DayCell(
+                                day = day,
+                                isSelected = iso == selectedIso,
+                                isToday = iso == todayIso,
+                                hasEvents = eventsByDate.containsKey(iso),
+                                onClick = {
+                                    selYear = viewYear
+                                    selMonth = viewMonth
+                                    selDay = day
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f).height(44.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Valitun päivän merkinnät
+        item(key = "day_header") {
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            Text(
+                text = AssistantRepository.formatDateFi(selectedIso),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
+            )
+        }
+
+        if (events.isEmpty()) {
+            item(key = "empty_hint") {
+                Text(
+                    text = "Kalenteria ei ole vielä täytetty.\nLisää merkintöjä + -painikkeella.",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+                )
+            }
+        } else if (selectedEvents.isEmpty()) {
+            item(key = "no_events") {
+                Text(
+                    text = "Ei merkintöjä tälle päivälle.",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+                )
+            }
+        } else {
+            items(selectedEvents, key = { it.id }) { event ->
+                EventCard(event = event, onDelete = { onDelete(event.id) })
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+}
+
+/** Yksi päivä kalenteriruudukossa. */
+@Composable
+private fun DayCell(
+    day: Int,
+    isSelected: Boolean,
+    isToday: Boolean,
+    hasEvents: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier = modifier
+            .height(44.dp)
+            .padding(2.dp)
+            .clip(CircleShape)
+            .background(
+                when {
+                    isSelected -> colors.primary
+                    isToday -> colors.secondaryContainer
+                    else -> Color.Transparent
+                }
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = day.toString(),
+                fontSize = 14.sp,
+                fontWeight = if (isToday && !isSelected) FontWeight.Bold else FontWeight.Normal,
+                color = when {
+                    isSelected -> colors.onPrimary
+                    isToday -> colors.onSecondaryContainer
+                    else -> colors.onSurface
+                }
+            )
+            if (hasEvents) {
+                Spacer(Modifier.height(2.dp))
+                Box(
+                    modifier = Modifier
+                        .height(5.dp)
+                        .width(5.dp)
+                        .clip(CircleShape)
+                        .background(if (isSelected) colors.onPrimary else colors.primary)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun EventCard(event: Event, onDelete: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(event.title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = timeLine(event),
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (event.note.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(event.note, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            TextButton(onClick = onDelete) {
+                Text("\uD83D\uDDD1", fontSize = 18.sp)
+            }
+        }
+    }
+}
+
+/** Aikarivi: "09:00" tai kestolla "09:00\u201310:30  \u2022  Kesto: 1 t 30 min". */
+private fun timeLine(event: Event): String {
+    if (event.durationMinutes <= 0) return event.time
+    val end = AssistantRepository.endTimeFrom(event.time, event.durationMinutes)
+    return if (end != null) {
+        "${event.time}\u2013$end  \u2022  Kesto: ${AssistantRepository.formatDurationFi(event.durationMinutes)}"
+    } else {
+        event.time
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AddEventDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String, String, String, String, Int) -> Unit
+) {
+    val context = LocalContext.current
+    var title by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+
+    val now = remember { Calendar.getInstance() }
+    var year by remember { mutableIntStateOf(now.get(Calendar.YEAR)) }
+    var month by remember { mutableIntStateOf(now.get(Calendar.MONTH)) }
+    var day by remember { mutableIntStateOf(now.get(Calendar.DAY_OF_MONTH)) }
+    var hour by remember { mutableIntStateOf(now.get(Calendar.HOUR_OF_DAY)) }
+    var minute by remember { mutableIntStateOf(now.get(Calendar.MINUTE)) }
+
+    // Kesto: 0 = ei kesto; "Muu" = vapaasti minuutteina
+    var durationMinutes by remember { mutableIntStateOf(0) }
+    var customDuration by remember { mutableStateOf(false) }
+    var customMinutes by remember { mutableStateOf("") }
+
+    val dateLabel = AssistantRepository.formatDateFi(
+        String.format("%04d-%02d-%02d", year, month + 1, day)
+    )
+    val timeLabel = String.format("%02d:%02d", hour, minute)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Uusi merkintä") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Otsikko") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        DatePickerDialog(
+                            context,
+                            { _, y, m, d -> year = y; month = m; day = d },
+                            year, month, day
+                        ).show()
+                    }) { Text(dateLabel) }
+                    OutlinedButton(onClick = {
+                        TimePickerDialog(
+                            context,
+                            { _, h, min -> hour = h; minute = min },
+                            hour, minute, true
+                        ).show()
+                    }) { Text(timeLabel) }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "Kesto",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val options = listOf(
+                        "Ei" to 0, "15 min" to 15, "30 min" to 30,
+                        "1 t" to 60, "2 t" to 120, "3 t" to 180
+                    )
+                    options.forEach { (label, mins) ->
+                        FilterChip(
+                            selected = !customDuration && durationMinutes == mins,
+                            onClick = {
+                                customDuration = false
+                                durationMinutes = mins
+                            },
+                            label = { Text(label) }
+                        )
+                    }
+                    FilterChip(
+                        selected = customDuration,
+                        onClick = { customDuration = true },
+                        label = { Text("Muu\u2026") }
+                    )
+                }
+                if (customDuration) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = customMinutes,
+                        onValueChange = { input -> customMinutes = input.filter { c -> c.isDigit() } },
+                        label = { Text("Kesto (minuutteina)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("Lisätiedot (valinnainen)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val dateIso = String.format("%04d-%02d-%02d", year, month + 1, day)
+                    val timeIso = String.format("%02d:%02d", hour, minute)
+                    val mins = if (customDuration) (customMinutes.toIntOrNull() ?: 0) else durationMinutes
+                    onConfirm(title, dateIso, timeIso, note, mins)
+                },
+                enabled = title.isNotBlank()
+            ) { Text("Tallenna") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Peruuta") }
+        }
+    )
+}
