@@ -38,6 +38,11 @@ import com.example.assistentti.data.Note
 import com.example.assistentti.data.AssistantRepository
 import com.example.assistentti.data.NoteItem
 
+/**
+ * Muistiinpanovälilehden sisältö: muistiinpanokortit listana.
+ *
+ * expandedId = auki olevan kortin id (null = kaikki kiinni).
+ */
 @Composable
 fun NotesContent(
     notes: List<Note>,
@@ -52,6 +57,7 @@ fun NotesContent(
 ) {
     var expandedId by remember { mutableStateOf<String?>(null) }
 
+    // Tyhjä tila: neuvo käyttäjälle, miten muistiinpanoja luodaan.
     if (notes.isEmpty()) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(
@@ -176,6 +182,16 @@ fun NoteCard(
     }
 }
 
+/**
+ * Kortin aliotsikkorivi: aikaleima + tilanne ("3/5 valmista" tai
+ * ensimmäinen tyhjästä poikkeamaton tekstirivi katkaistuna).
+ *
+ * Kotlin-vinkki: lineSequence() + firstOrNull { } + ?.let { } on
+ * idioomaattinen tapa "etsi ensimmäinen sopiva rivi tai luovu":
+ * - lineSequence() = laiska jono riveittäin (ei kopiota koko tekstistä)
+ * - firstOrNull palauttaa ensimmäisen oman tai nullia, jos ei löytynyt
+ * - ?.let { } ajaa lohkon vain jos rivi löytyi
+ */
 private fun noteSubtitle(note: Note): String {
     val parts = mutableListOf<String>()
     if (note.createdAt > 0) parts.add(AssistantRepository.formatDateTimeFi(note.createdAt))

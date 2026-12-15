@@ -248,3 +248,28 @@ Toteutus: res/values/strings.xml app_name -> "Antero" (manifestin
 android:label viittaa siihen). Pakkausnimi com.example.assistentti
 ja tarunimet (Theme.Assistentti, AssistenttiTheme) jivat sisaisiksi.
 Build OK 00:55; resources.arsc sisaltaa "Antero".
+
+## Esilmoitus 10 min ennen merkintaa (notifikaationa) - 2026-12-15
+User: toteuta kohta 4 (esiahalytys) mutta vain notifikaationa, ei halytyksena;
+varoitusnotifikaatio 10 min ennen merkintaa.
+
+Toteutus:
+1. Models.kt: Event + `preAlertMinutes: Int = 0` (0 = ei esilmoitusta).
+2. AssistantRepository: addEvent/updateEvent ottavat preAlertMinutes-parametrin;
+   tallennus JSONiin ("preAlertMinutes" jos > 0); load() lukee sen.
+   schedulePreAlert(event): ajastaa setAndAllowWhileIdle (epatas, Doze-yhteensopiva,
+   EI setAlarmClock -> ei halytyskaytymysta) trigger = event - preAlertMinutes.
+   PendingIntent: action ACTION_PRE_ALERT_FIRED, requestCode eventId.hashCode() + 13.
+   cancelAlarm peruu myos esilmoituksen (+13-requestCode). rescheduleAllAlarms
+   ajastaa myos esilmoitukset (boot-completeen).
+3. AlarmReceiver: ACTION_PRE_ALERT_FIRED -> postPreAlertNotification:
+   hiljainen notifikaatio (kanava "pre_alert", IMPORTANCE_DEFAULT, setSound(null,null),
+   enableVibration(false)); otsikko "Merkintä lähestyy", teksti "'<otsikko>' alkaa
+   <pv> <aika> (10 min päästä)"; auto-cancel; napautus avaa sovelluksen.
+   Ei ääntä, ei värinää, ei full-screen-intentiä.
+4. CalendarScreen.AddEventDialog: Switch "Esilmoitus 10 min ennen" (oletus ON
+   uusille merkinnille; muokattavassa merkinnän oma arvo). onConfirm signature
+   + 7. param (Int, 10 tai 0).
+5. AssistantViewModel + AssistantApp: preAlertMinutes-kulku läpi.
+
+BUILD SUCCESSFUL, app-debug.apk 12.0 MB, 2026-12-15 22:46.

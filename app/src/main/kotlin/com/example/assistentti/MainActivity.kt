@@ -18,7 +18,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import com.example.assistentti.ui.theme.AssistenttiTheme
 
+/**
+ * Sovelluksen ainoa pää-Activity: sisältää koko Compose-Käyttöliittymän.
+ * ComponentActivity on Android X:n versio Activity:stä, joka tukee Composea.
+ */
 class MainActivity : ComponentActivity() {
+    /**
+     * Activityn elinkaaren ensimmäinen vaihe. "savedInstanceState" sisältää
+     * tilan, jonka Android saattoi vapauttaa muistista (esim. ruudun pyöriessä) —
+     * Compose hoitaa tilan palauttamisen itse, joten sitä ei täällä käytetä.
+     */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -48,8 +57,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Pyytää järjestelmää sallimaan sovelluksen ajamisen taustalla ilman
+     * akun optimointia — OxygenOS saattaa muuten tappaa hälytyspalvelun.
+     * Käyttäjä hyväksyy pyynnön järjestelmän dialogissa.
+     */
     private fun requestIgnoreBatteryOptimizations() {
+        // runCatching: jos laite ei tue tätä intenttiä, heitettään poikkeus
+        // ei kaada sovellusta; result hylätään (emme välitä onnistummeko).
         runCatching {
+            // "as" = turvaava käännös (cast). Jos saisimme väärän tyyppisen
+            // palvelun, tämä heittää — ja runCatching ottaa sen hoitaakseen.
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             if (!pm.isIgnoringBatteryOptimizations(packageName)) {
                 startActivity(

@@ -14,6 +14,11 @@ import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.app.NotificationChannel
+import android.app.PendingIntent
+import com.example.assistentti.data.AssistantRepository
+import android.app.NotificationManager
+import androidx.core.app.NotificationCompat
 
 /**
  * Vastaa AlarmManagerin ajastamiin hälytyksiin.
@@ -28,7 +33,18 @@ import android.os.VibratorManager
  */
 class AlarmReceiver : BroadcastReceiver() {
 
+    /**
+     * BroadcastReceiver toimii "postinjakajana": Android herättää meidät
+     * (sovellus saattaa olla täysin kiinni) ja antaa Intentin, jonka
+     * Repository loi hälytystä ajastaessa. Toimimme sen mukaan, mikä
+     * "action" (tehtävä) perässä on.
+     */
     override fun onReceive(context: Context, intent: Intent) {
+        // Esilmoitus: näytetään vain hiljainen notifikaatio, ei hälytystä.
+        if (intent.action == ACTION_PRE_ALERT_FIRED) {
+            postPreAlertNotification(context, intent)
+            return
+        }
         if (intent.action != ACTION_ALARM_FIRED) return
         val alarmType = intent.getStringExtra(EXTRA_ALARM_TYPE) ?: return
         if (alarmType == ALARM_NONE) return
@@ -42,6 +58,13 @@ class AlarmReceiver : BroadcastReceiver() {
         }
     }
 
+    /**
+     * Yrittää käynnistää hälytyspalvelun. Palauttaa true, jos onnistui.
+     *
+     * Kotlin-vinkki: runCatching { ... }.isSuccess on try-catin Kotlin-muoto.
+     * Taustalta service-käynnistys saattaa estyä (esim. OEM-rajoitukset),
+     * jolloin isSuccess on false ja pudotetaan suoratoistoon (fallback).
+     */
     private fun startAlarmService(context: Context, intent: Intent): Boolean = runCatching {
         val dateTime = listOfNotNull(
             intent.getStringExtra(EXTRA_DATE),
@@ -62,7 +85,13 @@ class AlarmReceiver : BroadcastReceiver() {
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
 
-    /** Fallback-värinä: one-shot 900 ms x3. */
+    /**
+     * Fallback-värinä: one-shot 900 ms x3.
+     *
+     * Kotlin-vinkki: doBuzz on paikallinen funktio, joka kutsuu itseään
+     * (rekursio). Handler.postDelayed siirtaa seuraavan kutsun pääsäikeelle
+     * (UI thread) jonoon, joten sovellus ei blokkaa odottaessaan.
+     */
     private fun vibrateDevice(context: Context) {
         val appContext = context.applicationContext
         val buzzMs = 900L
@@ -87,7 +116,61 @@ class AlarmReceiver : BroadcastReceiver() {
         doBuzz()
     }
 
-    /** Fallback-ääni: Ringtone USAGE_ALARM-attribuuteilla ~8 s. */
+    /**
+     * Hiljainen esilmoitusnotifikaatio: ei ääntä, ei värinää, ei
+     * hälytyskäyttäytymistä — vain banneri, joka aukeaa sovellukseen.
+     *
+     * Kanava luodaan null-äänellä ja vibration pois päältä -> Android
+     * ei tee notifikaatiosta ääntä eikä värise minkään asetuksen nojalla.
+     */
+    private fun postPreAlertNotification(context: Context, intent: Intent) = runCatching {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channelId = "pre_alert"
+        if (nm.getNotificationChannel(channelId) == null) {
+            val channel = NotificationChannel(
+                channelId,
+                "Esilmoitukset",
+                NotificationManager.IMPORTANCE_DEFAULT
+            )
+            channel.setSound(null, null)
+            channel.enableVibration(false)
+            nm.createNotificationChannel(channel)
+        }
+        val eventId = intent.getStringExtra(EXTRA_EVENT_ID) ?: ""
+        val title = intent.getStringExtra(EXTRA_TITLE) ?: "Merkintä"
+        val dateTime = listOfNotNull(
+            intent.getStringExtra(EXTRA_DATE)?.let { AssistantRepository.formatDateFi(it) },
+            intent.getStringExtra(EXTRA_TIME)
+        ).joinToString(" ")
+        val mins = intent.getIntExtra(EXTRA_PRE_ALERT_MINUTES, 10)
+        val openPi = PendingIntent.getActivity(
+            context,
+            eventId.hashCode() + 17,
+            Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_alarm)
+            .setContentTitle("Merkintä lähestyy")
+            .setContentText("'$title' alkaa $dateTime ($mins min päästä)")
+            .setAutoCancel(true)
+            .setContentIntent(openPi)
+            .build()
+        nm.notify(eventId.hashCode() + 23, notification)
+    }
+
+    /**
+     * Fallback-ääni: Ringtone USAGE_ALARM-attribuuteilla ~8 s.
+     *
+     * Kotlin-vinkki: ?: (elvis-operaattori) palauttaa vasemman puolen, jos
+     * se ei ole null; oikea puoli on "varasuunnitelma". Ketjuna tämä
+     * tarkoittaa: kokeile kahta URI-lähdettä, lopulta luovuta jos kumpikaan
+     * ei tuota ääntä.
+     *
+     * Audio focus: pyydetään Androidilta lupaa Soittaa ääni, joka ohittaa
+     * muut median soittimet. Jos fokus ei myönnytä, fokus pyydetään
+     * takaisin (focusRequest = null).
+     */
     private fun playAlarmSound(context: Context) {
         val uri = RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_ALARM)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
@@ -117,13 +200,17 @@ class AlarmReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        // Vakiot koodaavat sopimuksen Repositoryn ja tämän luokan välillä:
+        // samat action- ja extra-avaimet molemmin puolin. Ne eivät muutu.
         const val ACTION_ALARM_FIRED = "com.example.assistentti.ALARM_FIRED"
+        const val ACTION_PRE_ALERT_FIRED = "com.example.assistentti.PRE_ALERT_FIRED"
         const val EXTRA_EVENT_ID = "event_id"
         const val EXTRA_ALARM_TYPE = "alarm_type"
         const val EXTRA_TITLE = "event_title"
         const val EXTRA_DATE = "event_date"
         const val EXTRA_TIME = "event_time"
         const val EXTRA_DATE_TIME = "date_time"
+        const val EXTRA_PRE_ALERT_MINUTES = "pre_alert_minutes"
 
         const val ALARM_NONE = "none"
         const val ALARM_VIBRATE = "vibrate"

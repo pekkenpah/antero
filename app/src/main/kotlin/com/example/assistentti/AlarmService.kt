@@ -23,7 +23,7 @@ import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 
 /**
- * Foreground service, joka pitempää hälytystä toistuvasti kunnes käyttäjä
+ * Foreground service, joka ylläpitää hälytystä toistuvasti kunnes käyttäjä
  * lopettaa. Toimii riippumatta näytön tilasta: ääni ja värinä soivat vaikka
  * näyttö olisi suljettuna tai lukitusnäytöllä.
  *
@@ -39,8 +39,20 @@ class AlarmService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var focusRequest: AudioFocusRequest? = null
 
+    // Service ei ole "bound" — palauttamalla null kerromme, että palvelua
+    // käytetään vain startForegroundService-komennolla, ei liitännän kautta.
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /**
+     * Palvelun sydän: tämä kutsutaan aina, kun palvelu käynnistetään
+     * (myös, jos järjestelmä käynnistää sen uudelleen).
+     *
+     * Palautusarvo kertoo, mitä Androidin tulee tehdä, jos prosessi
+     * tapetaan kesken:
+     * - START_NOT_STICKY: älä käynnistä uudelleen
+     * - START_REDELIVER_INTENT: käynnistä uudelleen SAMALLA intentillä
+     *   (hälytys ei saa kadota, vaikka prosessi tapettaisiin)
+     */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null) {
             stopSelf()
@@ -72,6 +84,8 @@ class AlarmService : Service() {
     /** Jatkuva hälytysnotifikaatio (LOW importance, ei omaa värähdystä):
      *  sisältäisi avaa AlarmActivityn ja "Lopeta" -napin. */
     private fun startForegroundNotification(title: String, dateTime: String) {
+        // setOngoing(true): notifikaatiota ei voi pyyhkiä pois napauttamalla.
+        // setFullScreenIntent: myös lukitusnäytöllä näytetään koko näytön varoitus.
         val openPi = PendingIntent.getActivity(
             this,
             NOTIFY_ID_OPEN,
@@ -147,7 +161,14 @@ class AlarmService : Service() {
         runCatching { am.requestAudioFocus(req) }
     }
 
-    /** Värinä: 700 ms one-shot joka toinen sekunti, USAGE_ALARM-attribuuteilla. */
+    /**
+     * Värinä: 700 ms one-shot joka toinen sekunti, USAGE_ALARM-attribuuteilla.
+     *
+     * Kotlin-vinkki: "object : Runnable { ... }" on anonyymi objekti —
+     * luodaan yksi Runnable-olio, joka ylikirjoittaa run()-metodin.
+     * handler.postDelayed(this, 1000) tekee toistosta silmukan: runnable
+     * asettaa itsensä takaisin jonoon, kunnes stopAll() poistaa sen.
+     */
     private fun startVibration() {
         val vm: Vibrator? = if (Build.VERSION.SDK_INT >= 31) {
             (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
@@ -185,7 +206,11 @@ class AlarmService : Service() {
         super.onDestroy()
     }
 
+    /** Sammuttaa kaikki hälytyslähteet. Kutsutaan sekä lopetuksesta
+     *  että onDestroy:ssa — varmuuden vuoksi mitään ei jää päälle. */
     private fun stopAll() {
+        // ?.let { } = "jos ei-null, aja tämä lohko sille".
+        // removeCallbacks poistaa jonotetun toistotehtävän.
         buzzRunnable?.let { buzzHandler?.removeCallbacks(it) }
         buzzRunnable = null
         buzzHandler = null
@@ -209,6 +234,13 @@ class AlarmService : Service() {
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
 
+    /**
+     * PARTIAL_WAKE_LOCK pitää prosessorin hereillä (mutta ei näyttöä),
+     * jotta hälytys jatkuu vaikka laite menisi uneen.
+     *
+     * acquire(15 min) on turvamekanismi: lukko vapautuu itse 15 minuutin
+     * kuluttua, jotta hälytys ei jää ikuisesti päälle jos jotain menee pieleen.
+     */
     private fun acquireWakeLock() {
         runCatching {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -220,7 +252,12 @@ class AlarmService : Service() {
     companion object {
         const val ACTION_STOP = "com.example.assistentti.STOP_ALARM"
 
-        /** True kun hälytyspalvelu on käynnissä (AlarmActivity tarkistaa tämän). */
+        /** True kun hälytyspalvelu on käynnissä (AlarmActivity tarkistaa tämän).
+         *
+         *  @Volatile: muuttuja luetaan/kirjoitetaan suoraan päämuistista,
+         *  ei välimuistista — tärkeää, koska eri säikeet (Service, Activity)
+         *  lukevat sitä. "private set" estää asettamisen luokan ulkopuolella.
+         */
         @Volatile
         var isActive: Boolean = false
             private set

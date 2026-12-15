@@ -14,8 +14,12 @@ import android.content.Intent
 class AlarmControlReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        // Varmista, että kyseessä on nimenomaan lopetuspyyntö.
         if (intent.action != AlarmService.ACTION_STOP) return
         runCatching {
+            // stopService pysäyttää AlarmServicen -> sen onDestroy() kutsuu
+            // stopAll(), joka lopettaa äänen, värinän, herätysköyden ja
+            // notifikaation. Näin "Lopeta"-nappi toimii mistä tahansa.
             context.stopService(Intent(context, AlarmService::class.java))
         }
     }

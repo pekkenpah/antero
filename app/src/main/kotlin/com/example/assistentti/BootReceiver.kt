@@ -12,7 +12,10 @@ import com.example.assistentti.data.AssistantRepository
 class BootReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        // Suodatetaan pois kaikki muut broadcastit: huomiomme vain käynnistysilmoitus.
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        // runCatching = "yritä, älä kaadu virheeseen": jos jotain menee
+        // pieleen (esim. tallennustila ei ole valmis), sovellus ei kaada.
         runCatching {
             AssistantRepository(context).rescheduleAllAlarms()
         }

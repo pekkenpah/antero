@@ -18,22 +18,50 @@ import java.util.UUID
 /**
  * Pitää kaiken datan muistissa ja tallentaa sen JSON-tiedostoon
  * sovelluksen omalla tallennusalueella (filesDir).
+ *
+ * "Yhden totuuden lähde" (single source of truth): kaikki luku ja kirjoitus
+ * kulkee tästä luokasta, joten data ei pääse koskaan epäsynkroonaan.
+ *
+ * Kotlin-vinkki: "class AssistantRepository(appContext: Context)" on
+ * primäärikonstruktori — parametri otetaan talteen omaksi ominaisuudeksi
+ * (context), jotta metodeissa ei tarvitse sitä aina erikseen pyytää.
  */
 class AssistantRepository(appContext: Context) {
 
     private val context = appContext
+    // Sovelluksen yksityinen tallennusalue: sisältöä ei näytetä muille,
+    // ja tiedosto poistuu, kun sovellus poistetaan laitteesta.
     private val file = File(context.filesDir, "assistentti_data.json")
 
+    // "_"-alkuinen backing state: luokka lukee ja kirjoittaa tätä, mutta
+    // ulkomaailma saa nähdä vain StateFlow-näkymän (alempi rivi). Näin kukaan
+    // ei voi asettaa listaa väärässä kohtaa ohittaessa tallennuksen.
     private val _events = MutableStateFlow<List<Event>>(emptyList())
     val events: StateFlow<List<Event>> = _events
 
     private val _notes = MutableStateFlow<List<Note>>(emptyList())
     val notes: StateFlow<List<Note>> = _notes
 
+    // init-lohko ajetaan automaattisesti, kun luokka rakennetaan —
+    // eli data luetaan levyltä heti ensimmäisen kerran.
     init {
         load()
     }
 
+    /**
+     * Lukee JSON-tiedoston ja palauttaa datan muistiin.
+     *
+     * Kotlin-vinkki 1: "runCatching { ... }" ajaa lohkon ja nappaa
+     * mahdollisen poikkeuksen Result-objektiin sen sijaan, että se kaataisi
+     * sovelluksen. Tiedosto voi olla korruptoitunut -> ei kaaduta, vaan
+     * toimitaan tyhjällä datalla.
+     *
+     * Kotlin-vinkki 2: "if (!file.exists()) return" palauttaa KOKO
+     * load()-funktion (ns. non-local return), ei vain lambdaa.
+     *
+     * Kotlin-vinkki 3: opt*-funktiot (optString, optInt, ...) ovat
+     * "palauta oletusarvo, jos avain puuttuu" -versio heittävistä optioista.
+     */
     private fun load() {
         runCatching {
             if (!file.exists()) return
@@ -48,9 +76,14 @@ class AssistantRepository(appContext: Context) {
                     time = o.optString("time"),
                     note = o.optString("note"),
                     durationMinutes = o.optInt("durationMinutes", 0),
-                    alarmType = o.optString("alarmType", "none")
+                    alarmType = o.optString("alarmType", "none"),
+                    preAlertMinutes = o.optInt("preAlertMinutes", 0)
                 )
             }.sortedWith(compareBy({ it.date }, { it.time }))
+            // compareBy lajittelee usean avaimen mukaan: ensin päivä, sen
+            // sisällä aika. "it" on implisiittinen lambda-parametri = yksi
+            // Event. ISO-muodoissa (yyyy-MM-dd) merkkijonolajittelu vastaa
+            // aikajärjestystä, joten numeerista muunnosta ei tarvita.
             val noteArr = root.optJSONArray("notes") ?: JSONArray()
             val parsedNotes = mutableListOf<Note>()
             val legacyItems = mutableListOf<NoteItem>()
@@ -103,6 +136,13 @@ class AssistantRepository(appContext: Context) {
         }
     }
 
+    /**
+     * Serialisoi koko tilan JSON-tiedostoon. Kutsutaan aina jokaisen
+     * muutoksen jälkeen — tiedosto pidetään ajantasaisena.
+     *
+     * Kotlin-vinkki: "JSONObject().apply { ... }" asettaa objektin ja
+     * palauttaa OMAN itsensä, joten put-kutsut voidaan ketjuttaa.
+     */
     private fun save() {
         runCatching {
             val root = JSONObject()
@@ -117,6 +157,7 @@ class AssistantRepository(appContext: Context) {
                         put("note", e.note)
                         if (e.durationMinutes > 0) put("durationMinutes", e.durationMinutes)
                         if (e.alarmType != "none") put("alarmType", e.alarmType)
+                        if (e.preAlertMinutes > 0) put("preAlertMinutes", e.preAlertMinutes)
                     }
                 )
             }
@@ -151,13 +192,20 @@ class AssistantRepository(appContext: Context) {
 
     // ---- Kalenteri ----
 
+    /**
+     * Lisää uuden kalenterimerkinnän. Toimintajärjestys on tarkoituksenmukainen:
+     * 1) päivitä muistissa oleva lista -> StateFlow -> UI päivittyy
+     * 2) tallenna levylle
+     * 3) ajasta hälytys ja (tarvittaessa) esilmoitus
+     */
     fun addEvent(
         title: String,
         date: String,
         time: String,
         note: String,
         durationMinutes: Int = 0,
-        alarmType: String = AlarmReceiver.ALARM_NONE
+        alarmType: String = AlarmReceiver.ALARM_NONE,
+        preAlertMinutes: Int = 0
     ) {
         val newEvent = Event(
             id = UUID.randomUUID().toString(),
@@ -166,14 +214,21 @@ class AssistantRepository(appContext: Context) {
             time = time,
             note = note.trim(),
             durationMinutes = durationMinutes,
-            alarmType = alarmType
+            alarmType = alarmType,
+            preAlertMinutes = preAlertMinutes
         )
+        // "+ newEvent" luo uuden listan (alkuperäinen ei muutu — immuuttisuus).
+        // sortedWith pitää datan aikajanajärjestyksessä.
         _events.value = (_events.value + newEvent).sortedWith(compareBy({ it.date }, { it.time }))
         save()
         scheduleAlarm(newEvent)
+        schedulePreAlert(newEvent)
     }
 
-    /** Päivittää olemassa olevan merkinnän ja ajastaa hälytyksen uudelleen. */
+    /**
+     * Päivittää olemassa olevan merkinnän ja ajastaa hälytyksen uudelleen.
+     * Peruuta aina vanha hälytys ensin, jotta sama merkintä ei soidu kahdesti.
+     */
     fun updateEvent(
         id: String,
         title: String,
@@ -181,7 +236,8 @@ class AssistantRepository(appContext: Context) {
         time: String,
         note: String,
         durationMinutes: Int,
-        alarmType: String
+        alarmType: String,
+        preAlertMinutes: Int = 0
     ) {
         cancelAlarm(id)
         val updated = Event(
@@ -191,15 +247,21 @@ class AssistantRepository(appContext: Context) {
             time = time,
             note = note.trim(),
             durationMinutes = durationMinutes,
-            alarmType = alarmType
+            alarmType = alarmType,
+            preAlertMinutes = preAlertMinutes
         )
+        // map { } + if = immuuttabeli "korvaa kohdassa" -muokkaus: käydään
+        // lista läpi, matching-olio korvataan, lopputulos on uusi lista.
+        // Alkuperäistä listaa ei muuteta lainkaan.
         _events.value = (_events.value.map { if (it.id == id) updated else it })
             .sortedWith(compareBy({ it.date }, { it.time }))
         save()
         scheduleAlarm(updated)
+        schedulePreAlert(updated)
     }
 
     fun deleteEvent(id: String) {
+        // filterNot = "pidä kaikki muut paitsi tämä" — sama immuuttisuusperiaate.
         cancelAlarm(id)
         _events.value = _events.value.filterNot { it.id == id }
         save()
@@ -207,7 +269,17 @@ class AssistantRepository(appContext: Context) {
 
     // ---- Hälytykset ----
 
-    /** Ajastaa merkinnän hälytyksen AlarmManagerille, jos aika on tulevaisuudessa. */
+    /**
+     * Ajastaa merkinnän hälytyksen AlarmManagerille, jos aika on tulevaisuudessa.
+     *
+     * PendingIntent on "valtuuskortti Androidille": se kertoo, mitä tapahtuu
+     * myöhemmin (tässä: broadcast AlarmReceiverille). Tärkeä, koska
+     * AlarmManager laukaisee hälytyksen vaikka sovellus olisi täysin kiinni —
+     * prosessin ei tarvitse olla elossa ajastushetkellä.
+     *
+     * requestId (event.id.hashCode()) erottaa hälytykset toisistaan:
+     * sama id -> olemassa oleva ajastus korvataan, eri id -> kaksi hälytystä.
+     */
     private fun scheduleAlarm(event: Event) {
         if (event.alarmType == AlarmReceiver.ALARM_NONE) return
         val triggerAt = eventMillis(event) ?: return
@@ -224,7 +296,7 @@ class AssistantRepository(appContext: Context) {
                     pi
                 )
             } else {
-                // Tarkkoja hälytyksiä ei sallita -> epä tarkka hälytys, joka toimii myös virransäästössä.
+                // Tarkkoja hälytyksiä ei sallita -> epätarkka hälytys, joka toimii myös virransäästössä.
                 am.setAndAllowWhileIdle(0, triggerAt, pi)
             }
         }
@@ -232,22 +304,69 @@ class AssistantRepository(appContext: Context) {
 
     /** Ajastaa uudelleen kaikki tulevat hälytykset, esim. laitteen käynnistyessä. */
     fun rescheduleAllAlarms() {
-        _events.value.forEach { scheduleAlarm(it) }
+        _events.value.forEach {
+            scheduleAlarm(it)
+            schedulePreAlert(it)
+        }
     }
 
+    /**
+     * Peruuttaa merkinnän hälytyksen ja esilmoituksen.
+     * Tärkeä: PendingIntent haetaan täsmälleen samoilla parametreilla
+     * (sama requestId + sama intent + samat flagit), jotta AlarmManager
+     * tunnistaa alkuperäisen ajastuksen ja poistaa sen.
+     */
     private fun cancelAlarm(eventId: String) {
         runCatching {
             val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            val intent = Intent(context, AlarmReceiver::class.java)
-                .setAction(AlarmReceiver.ACTION_ALARM_FIRED)
-            val pi = PendingIntent.getBroadcast(
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val alarmPi = PendingIntent.getBroadcast(
                 context,
                 eventId.hashCode(),
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                Intent(context, AlarmReceiver::class.java).setAction(AlarmReceiver.ACTION_ALARM_FIRED),
+                flags
             )
-            am.cancel(pi)
+            am.cancel(alarmPi)
+            val prePi = PendingIntent.getBroadcast(
+                context,
+                eventId.hashCode() + 13,
+                Intent(context, AlarmReceiver::class.java).setAction(AlarmReceiver.ACTION_PRE_ALERT_FIRED),
+                flags
+            )
+            am.cancel(prePi)
         }
+    }
+
+    /**
+     * Ajastaa hiljaisen varoitusnotifikaation [preAlertMinutes] minuuttia
+     * ennen merkintaa. Epä-tarkka, Doze-yhteensopiva ajastus — ei herätyskello-
+     * hälytystä, ei ääntä eikä värinää, vain notifikaatio.
+     */
+    private fun schedulePreAlert(event: Event) {
+        if (event.preAlertMinutes <= 0) return
+        val triggerAt = eventMillis(event)?.minus(event.preAlertMinutes * 60_000L) ?: return
+        if (triggerAt <= System.currentTimeMillis()) return
+        runCatching {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            am.setAndAllowWhileIdle(0, triggerAt, preAlertPendingIntent(event))
+        }
+    }
+
+    private fun preAlertPendingIntent(event: Event): PendingIntent {
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            action = AlarmReceiver.ACTION_PRE_ALERT_FIRED
+            putExtra(AlarmReceiver.EXTRA_EVENT_ID, event.id)
+            putExtra(AlarmReceiver.EXTRA_TITLE, event.title)
+            putExtra(AlarmReceiver.EXTRA_DATE, event.date)
+            putExtra(AlarmReceiver.EXTRA_TIME, event.time)
+            putExtra(AlarmReceiver.EXTRA_PRE_ALERT_MINUTES, event.preAlertMinutes)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            event.id.hashCode() + 13,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private fun alarmPendingIntent(event: Event): PendingIntent {
@@ -283,7 +402,20 @@ class AssistantRepository(appContext: Context) {
         )
     }
 
-    /** Merkinnän päivä + aika -> epoch-millis, tai null jos muoto on virheellinen. */
+    /**
+     * Merkinnän päivä + aika -> epoch-millis (millisekuntteja vuodesta 1970),
+     * tai null jos muoto on virheellinen.
+     *
+     * runCatching { ... }.getOrNull() muuntaa "saattaa heittää" -funktion
+     * "null on mahdollinen tulos" -funktioksi: jos jotain menee vikaan
+     * (esim. muunnos heittää), tulos on null sen sijaan, että sovellus kaatuisi.
+     *
+     * Huomaa non-local return: "return null" runCatchingin sisällä palauttaa
+     * KOKO eventMillis-funktion, ei vain lambdaa.
+     *
+     * Kalenterin kuukaudet ovat 0-indeksoituja (tammikuu = 0), joten
+     * kuukautta pienennetään yhdellä.
+     */
     private fun eventMillis(event: Event): Long? = runCatching {
         val d = event.date.split("-")
         val t = event.time.split(":")
@@ -296,7 +428,14 @@ class AssistantRepository(appContext: Context) {
 
     // ---- Muistiinpanot ----
 
-    /** Luo uuden muistiinpanon: lista (itemit) tai vapaamuotoinen teksti. */
+    /**
+     * Luo uuden muistiinpanon: lista (itemit) tai vapaamuotoinen teksti.
+     *
+     * Kotlin-vinkki: "title.trim().ifEmpty { ... }" — ifEmpty on Stringin
+     * laajennusfunktio (extension function): jos merkkijono on tyhjä,
+     * palautetaan lambda-tulos; muuten alkujaan annettu merkkijono.
+     * trim() poistaa turhat välilyönnot alusta ja loppupäästä.
+     */
     fun addNote(title: String, kind: String) {
         val t = title.trim().ifEmpty {
             if (kind == Note.KIND_TEXT) "Muistiinpano" else "Kauppalista"
@@ -315,13 +454,19 @@ class AssistantRepository(appContext: Context) {
         save()
     }
 
-    /** Paivittaa tekstimuistiinpanon sisallon. */
+    /** Päivittää tekstimuistiinpanon sisällön. */
     fun updateNoteText(id: String, text: String) {
         _notes.value = _notes.value.map { if (it.id == id) it.copy(content = text.trim()) else it }
         save()
     }
 
+    // Itemitoiminnot noudattavat samaa immuuttabelia muokkauskaavaa:
+    // 1) map { } käy kaikki muistiinpanot läpi ja rakentaa uuden listan
+    // 2) copy() luo muutetun muistiinpanon, loput säilyvät ennallaan
+    // 3) save() kirjoittaa kaiken levylle
+    // Alkuperäistä Note-listaa ei muuteta ollenkaan.
     fun addItem(noteId: String, text: String) {
+        // isBlank() = onko merkkijono tyhjä vai vain tyhjä/valkilyöntimerkkejä
         if (text.isBlank()) return
         _notes.value = _notes.value.map { n ->
             if (n.id == noteId) n.copy(items = n.items + NoteItem(UUID.randomUUID().toString(), text.trim()))
@@ -364,8 +509,15 @@ class AssistantRepository(appContext: Context) {
         save()
     }
 
+    // Samat muotoilufunktiot käytetään sekä UI:ssa että hälytyskoodeissa,
+    // joten ne ovat täällä (ei toistoa).
     companion object {
-        /** Muotoilee päivämäärän suomeksi, esim. "Perjantai 12.12.2026". */
+        /** Muotoilee päivämäärän suomeksi, esim. "Perjantai 12.12.2026".
+         *
+         *  Kotlin-vinkki: SimpleDateFormatin "EEEE" = viikonpäivän nimi,
+         *  "d.M.yyyy" = päivä.kuukausi.vuosi. replaceFirstChar { } muuntaa
+         *  vain ensimmäisen kirjaimen (suomalainen iso alkukirjasääntö).
+         */
         fun formatDateFi(dateIso: String): String {
             return runCatching {
                 val parts = dateIso.split("-")

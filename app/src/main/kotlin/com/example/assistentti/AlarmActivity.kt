@@ -79,6 +79,14 @@ class AlarmActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Hälytysnäkymän sisältö.
+     *
+     * Kotlin/Compose-vinkki: onStop on funktiotyyppinen parametri
+     * ("() -> Unit" = funktio, jolla ei ole parametreja eikä paluuarvoa).
+     * Napautus kutsuu sitä — luokan stopAlarmAndFinish-funktio annetaan
+     * tänne luokasta, jolloin Activity hoitaa lopetuksen.
+     */
     @Composable
     private fun AlarmScreen(title: String, dateTime: String, onStop: () -> Unit) {
         Column(
@@ -119,6 +127,8 @@ class AlarmActivity : ComponentActivity() {
         finish()
     }
 
+    // onDestroy varmistaa, että ääni/värähdys loppuu AINA, vaikka käyttäjä
+    // painaisi "Takaisin"-nappia äläkä "Lopeta hälytystä" -nappia.
     override fun onDestroy() {
         stopAll()
         super.onDestroy()
@@ -181,6 +191,7 @@ class AlarmActivity : ComponentActivity() {
         handler.post(runnable)
     }
 
+    /** Sammuttaa äänen, värinän ja äänifokuksen (sama kaava kuin AlarmServicessä). */
     private fun stopAll() {
         buzzRunnable?.let { buzzHandler?.removeCallbacks(it) }
         buzzRunnable = null

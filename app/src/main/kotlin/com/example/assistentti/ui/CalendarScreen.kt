@@ -32,6 +32,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -55,6 +56,8 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
+/** Calendar -> "yyyy-MM-dd"-merkkijono. %04d/%02d = nollatäytteinen numeromuoto.
+ *  Huomaa: kalenterin kuukausi on 0-indeksoitu -> + 1. */
 private fun isoOf(cal: Calendar): String =
     String.format("%04d-%02d-%02d", cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH))
 
@@ -68,6 +71,13 @@ private fun monthTitle(year: Int, month: Int): String {
     }.getOrDefault("$year-${month + 1}")
 }
 
+/**
+ * Kalenterivälilehden sisältö: kuukausiruuudukko + valitun päivän merkinnät.
+ *
+ * "Controlled component" -tyyli: kaikki tila tuodaan ulkopuolelta
+ * (valittu päivä) ja viedään ylöspäin callbackeilla (onDaySelected,
+ * onEdit, onDelete). Näin AssistantApp pysyy tilan omistajana.
+ */
 @Composable
 fun CalendarContent(
     events: List<Event>,
@@ -86,10 +96,15 @@ fun CalendarContent(
     var viewYear by rememberSaveable { mutableIntStateOf(selectedYear) }
     var viewMonth by rememberSaveable { mutableIntStateOf(selectedMonth) }
 
+    // remember(events): lasketaan uudelleen vain kun events muuttuu.
+    // groupBy { it.date } ryhmittelee merkinnät päivän mukaan
+    // -> Map<String, List<Event>>, josta valitun päivän lista löytyy nopeasti.
     val eventsByDate = remember(events) { events.groupBy { it.date } }
     val selectedIso = String.format("%04d-%02d-%02d", selectedYear, selectedMonth + 1, selectedDay)
     val selectedEvents = eventsByDate[selectedIso].orEmpty()
 
+    // Paikallinen apufunktio: Kotlin sallii funktiot myös funktion sisällä.
+    // Nämä ovat "closureja" — ne näkevät viewYear/viewMonth-muuttujat.
     fun shiftMonth(delta: Int) {
         val c = Calendar.getInstance()
         c.set(viewYear, viewMonth, 1)
@@ -98,6 +113,8 @@ fun CalendarContent(
         viewMonth = c.get(Calendar.MONTH)
     }
 
+    // Siirtyy takaisin tähän päivään: vaihtaa sekä näytettävän kuukauden
+    // että valitun päivän.
     fun goToday() {
         viewYear = today.get(Calendar.YEAR)
         viewMonth = today.get(Calendar.MONTH)
@@ -271,6 +288,9 @@ private fun DayCell(
     }
 }
 
+/** Yksi merkintä listassa: otsikko, aikarivi, muistutus, muokkaus-/poisto-toiminnot.
+ *  Callbackit (onEdit/onDelete) annetaan yläkritasta — komponentti ei
+ *  tiedä, mitä napautukselle tehdään. */
 @Composable
 fun EventCard(event: Event, onEdit: () -> Unit, onDelete: () -> Unit) {
     Card(
@@ -328,6 +348,8 @@ private fun timeLine(event: Event): String {
 
 /** True, jos valittu päivä + aika on jo menneisyydessä. */
 private fun isTimePast(year: Int, month: Int, day: Int, hour: Int, minute: Int): Boolean {
+    // apply { } asettaa objektin ominaisuudet ja palauttaa objektin itsensä —
+    // kätevää, kun asetuksia on monta peräkkäin.
     val target = Calendar.getInstance().apply {
         set(year, month, day, hour, minute, 0)
         set(Calendar.MILLISECOND, 0)
@@ -335,6 +357,16 @@ private fun isTimePast(year: Int, month: Int, day: Int, hour: Int, minute: Int):
     return target.timeInMillis <= System.currentTimeMillis()
 }
 
+/**
+ * Merkinnän lisäys-/muokkausdialogi.
+ *
+ * existing = null -> uusi merkintä; muuten muokataan olemassa olevaa
+ * (dialogi alkaa täytettyinä arvoilla). defaultYear/Month/Day ovat
+ * kalenterista valittu päivä, joten uuden merkinnän oletuspäivä on
+ * valittu päivä — ei aina "tänään".
+ *
+ * onConfirm on funktiotyyppinen parametri, joka palauttaa kaikki kentät.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AddEventDialog(
@@ -343,14 +375,14 @@ fun AddEventDialog(
     defaultDay: Int,
     existing: Event? = null,
     onDismiss: () -> Unit,
-    onConfirm: (String, String, String, String, Int, String) -> Unit
+    onConfirm: (String, String, String, String, Int, String, Int) -> Unit
 ) {
     val context = LocalContext.current
     var title by remember { mutableStateOf(existing?.title ?: "") }
     var note by remember { mutableStateOf(existing?.note ?: "") }
 
     // Oletukset (tai muokattavan merkinnän arvot): päivä kalenterin valitusta
-    // päivästä, aika nykyaikasta
+    // päivästä, aika nykyaikaisesta hetkestä
     val now = remember { Calendar.getInstance() }
     val initDate = existing?.date?.split("-")
     val initTime = existing?.time?.split(":")
@@ -369,6 +401,9 @@ fun AddEventDialog(
 
     // Hälytys: "none" = ei hälytystä, "vibrate" = värinä, "sound" = ääni
     var alarmType by remember { mutableStateOf(existing?.alarmType ?: "none") }
+
+    // Esilmoitus: pelkkä notifikaatio 10 min ennen merkintaa
+    var preAlert by remember { mutableStateOf((existing?.preAlertMinutes ?: 0) > 0) }
 
     val dateLabel = AssistantRepository.formatDateFi(
         String.format("%04d-%02d-%02d", year, month + 1, day)
@@ -469,6 +504,19 @@ fun AddEventDialog(
                     )
                 }
                 Spacer(Modifier.height(12.dp))
+                Text(
+                    "Esilmoitus",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Ilmoitus 10 min ennen", fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = preAlert, onCheckedChange = { preAlert = it })
+                }
+                Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it },
@@ -484,7 +532,7 @@ fun AddEventDialog(
                     val dateIso = String.format("%04d-%02d-%02d", year, month + 1, day)
                     val timeIso = String.format("%02d:%02d", hour, minute)
                     val mins = if (customDuration) (customMinutes.toIntOrNull() ?: 0) else durationMinutes
-                    onConfirm(title, dateIso, timeIso, note, mins, alarmType)
+                    onConfirm(title, dateIso, timeIso, note, mins, alarmType, if (preAlert) 10 else 0)
                 },
                 enabled = title.isNotBlank()
             ) { Text("Tallenna") }

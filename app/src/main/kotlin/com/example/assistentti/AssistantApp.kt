@@ -34,6 +34,23 @@ import com.example.assistentti.ui.CalendarContent
 import com.example.assistentti.ui.NotesContent
 import java.util.Calendar
 
+/**
+ * Sovelluksen juurinäkymä (root composable): alalaidan navigaatio,
+ * välilehtisisällöt ja kaikki dialogit.
+ *
+ * Kotlin/Compose-vinkit:
+ * - @Composable-funktiot eivät ole tavallisia funktioita, vaan
+ *   rakennuspalikoita. Compose ajaa ne uudelleen, kun niissä luettu
+ *   "state" muuttuu, ja päivittää vain muuttuneen osan näyttöstä.
+ * - rememberSaveable { mutableStateOf(...) } = tila, joka säilyy myös
+ *   Activityn tuhoamisen jälkeen (esim. ruudun pyöräytys).
+ *   "by" + getValue/setValue tekee tilasta delegoidun ominaisuuden:
+ *   luemme ja kirjoitamme sitä kuin tavallista muuttujaa, mutta Compose
+ *   havaitsee muutokset automaattisesti.
+ * - Suunta "ylösalasin": tila jaetaan lapsinäkymille parametreina ja
+ *   takaisinpäin kuljetaan lambdoilla, esim.
+ *   onDelete = { ev -> pendingDeleteEvent = ev }.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AssistantApp(viewModel: AssistantViewModel = viewModel()) {
@@ -57,6 +74,9 @@ fun AssistantApp(viewModel: AssistantViewModel = viewModel()) {
     var selMonth by rememberSaveable { mutableIntStateOf(today.get(Calendar.MONTH)) }
     var selDay by rememberSaveable { mutableIntStateOf(today.get(Calendar.DAY_OF_MONTH)) }
 
+    // collectAsStateWithLifecycle lukee ViewModelin StateFlowt Compose-staaksi:
+    // kun data muuttuu, tämä funktio ajetaan uudelleen ja näkymä päivittyy.
+    // "withLifecycle" pysäyttää kuuntelun, kun sovellus on taustalla.
     val events by viewModel.events.collectAsStateWithLifecycle()
     val notes by viewModel.notes.collectAsStateWithLifecycle()
 
@@ -131,12 +151,12 @@ fun AssistantApp(viewModel: AssistantViewModel = viewModel()) {
                 showEventDialog = false
                 editingEvent = null
             },
-            onConfirm = { title, date, time, note, durationMinutes, alarmType ->
+            onConfirm = { title, date, time, note, durationMinutes, alarmType, preAlertMinutes ->
                 val editing = editingEvent
                 if (editing != null) {
-                    viewModel.updateEvent(editing.id, title, date, time, note, durationMinutes, alarmType)
+                    viewModel.updateEvent(editing.id, title, date, time, note, durationMinutes, alarmType, preAlertMinutes)
                 } else {
-                    viewModel.addEvent(title, date, time, note, durationMinutes, alarmType)
+                    viewModel.addEvent(title, date, time, note, durationMinutes, alarmType, preAlertMinutes)
                 }
                 editingEvent = null
                 showEventDialog = false
